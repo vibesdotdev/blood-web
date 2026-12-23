@@ -1,0 +1,26 @@
+#!/bin/sh
+# Links with the first wasm-ld at least as new as clang, because older ones can't read its
+# bitcode. Looks on the PATH, then at the copies that ship inside Rust toolchains.
+set -eu
+
+major() { sed -n 's/.*\(LLD\|clang version\) \([0-9]*\)\..*/\2/p' | head -n 1; }
+
+# Code can be nested deeply, and the default is 64 KB. With this much, the stack of the JavaScript
+# engine runs out first.
+set -- "$@" -z stack-size=16777216
+
+want=$("${BLOOD_CC:-clang}" --version | major)
+
+if command -v wasm-ld >/dev/null && [ "$(wasm-ld --version | major)" -ge "$want" ]; then
+	exec wasm-ld "$@"
+fi
+
+for linker in "${RUSTUP_HOME:-$HOME/.rustup}"/toolchains/*/lib/rustlib/*/bin/rust-lld; do
+	[ -x "$linker" ] || continue
+	if [ "$("$linker" -flavor wasm --version | major)" -ge "$want" ]; then
+		exec "$linker" -flavor wasm "$@"
+	fi
+done
+
+echo "no wasm-ld for LLVM $want or newer: install lld, or a Rust toolchain that bundles it" >&2
+exit 1

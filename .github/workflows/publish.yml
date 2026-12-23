@@ -1,0 +1,31 @@
+# Publishes to npm when a release is made. npm trusts this workflow by name, so there is no key to keep.
+name: publish
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 26, registry-url: "https://registry.npmjs.org" }
+      - name: The release and the package name the same version
+        env: { TAG: "${{ github.event.release.tag_name }}" }
+        run: test "$TAG" = "v$(node -p 'require("./package.json").version')"
+      - run: npm ci --ignore-scripts
+      - run: npx playwright install --with-deps chromium
+      - run: tools/setup.sh
+      - run: npm run build
+      - run: npm test
+      - run: npm publish --access public

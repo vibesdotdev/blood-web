@@ -1,0 +1,8 @@
+/// The compiler's check and test path with no host: one entry a browser worker can call.
+Package {
+    name: "bloodweb"
+    src: "."
+    deps: [Dep { name: "blood", caps: [.Net] }]
+    caps: [.Net]
+    ffi: Ffi { symbols: ["bw_*"] }
+}

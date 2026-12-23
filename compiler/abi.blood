@@ -1,0 +1,101 @@
+/// What a page can call. One handle owns an in-memory volume that holds the library files and the
+/// opened library. Every other call borrows it.
+namespace bloodweb
+
+priv linear struct Host {
+    volume: std.sys.MemoryVolume
+    web: Option<blood.drive.WebHost>
+    /// The answer that the last call left for `bw_result`.
+    answer: str
+}
+
+priv const BAD_HANDLE: i32 = -1
+priv const REFUSED: i32 = -2
+priv const TARGET: str = "aarch64-unknown-linux-gnu"
+
+/// One package to look at, as JSON.
+@derive(std.Json)
+priv struct Request { name: str, files: Vec<File>, limit_ms: u64 }
+
+@derive(std.Json)
+priv struct File { path: str, text: str }
+
+priv enum Call {
+    Put { path: str, bytes: Vec<u8> }
+    Open
+    Check { request: Vec<u8> }
+}
+
+priv fn perform(mut web: Option<blood.drive.WebHost>, call: Call) -> str needs { std.sys.Fs, std.sys.Process } fails { blood.drive.HostRefusal, std.sys.IoError } {
+    match call {
+        .Put { path, bytes } => {
+            let name = "/std-store/$path"
+            let cut = name.rfind("/") ?? 0
+            let parent = name[0..cut].clone()
+            std.sys.Fs.make_dir_all(parent)?
+            std.sys.Fs.write(name, bytes)?
+            ""
+        }
+        .Open => {
+            std.sys.Fs.make_dir_all("/work")?
+            web = .Some(blood.drive.WebHost.open(TARGET, [])?)
+            ""
+        }
+        .Check { request } => {
+            let asked = try { std.json.decode_bytes<Request>(request)? } catch { std.json.Bad => fail blood.drive.HostRefusal { text: "the request is not valid" } }
+            let host = web.take() ?? fail blood.drive.HostRefusal { text: "bw_open has not run" }
+            let out = host.judge(asked.name, [(f.path.clone(), f.text.clone()) for f in asked.files], asked.limit_ms)
+            web = .Some(move host)
+            out
+        }
+    }
+}
+
+priv fn dispatch(handle: u64, call: Call) -> i32 {
+    std.hot.try_with_box_mut<Host, i32>(handle, |mut h: Host| {
+        provide { std.sys.MemFs, std.sys.Process.Test } {
+            std.sys.VolumeSwap.swap(mut h.volume)
+            let code = try { h.answer = perform(mut h.web, call)?; 0i32 } catch {
+                blood.drive.HostRefusal { text, .. } => { h.answer = text; REFUSED }
+                std.sys.IoError { kind, path } => { h.answer = "$path: ${kind.message()}"; REFUSED }
+            }
+            std.sys.VolumeSwap.swap(mut h.volume)
+            code
+        }
+    }) ?? BAD_HANDLE
+}
+
+@export("bw_new")
+pub fn new() -> u64 {
+    match std.hot.try_box_new<Host>(Host { volume: std.sys.MemoryVolume.new(), web: .None, answer: "" }) {
+        .Ok(id) => id
+        .Err(lost) => {
+            let Host { volume, .. } = move lost
+            std.sys.MemoryVolume.close(move volume)
+            0u64
+        }
+    }
+}
+
+/// Stores one library file under `/std-store/`.
+@export("bw_put")
+pub fn put(handle: u64, path: [u8], bytes: [u8]) -> i32 { dispatch(handle, .Put { path: std.text.from_utf8_lossy(path), bytes: bytes.to_vec() }) }
+
+/// Opens the library that the stored manifest names.
+@export("bw_open")
+pub fn open(handle: u64) -> i32 { dispatch(handle, .Open) }
+
+/// Checks every definition of a package, then runs its tests. `bw_result` then holds the
+/// `{"ok", "diagnostics", "receipt"}` reply.
+@export("bw_check")
+pub fn check(handle: u64, request: [u8]) -> i32 { dispatch(handle, .Check { request: request.to_vec() }) }
+
+/// Copies the last answer into `out` when it fits, and returns its length either way.
+@export("bw_result")
+pub fn result(handle: u64, mut out: [u8]) -> u64 {
+    std.hot.try_with_box_mut<Host, u64>(handle, |mut h: Host| {
+        let bytes = std.bytes.of_str(h.answer)
+        if bytes.len() <= out.len() { for i in 0..bytes.len() { out[i] = bytes[i] } }
+        bytes.len()
+    }) ?? 0
+}

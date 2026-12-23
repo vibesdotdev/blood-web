@@ -1,0 +1,264 @@
+/// `blood test --engine vm` for one small package with no host: the same importer, query session,
+/// close, VM and receipt, over whatever `std.sys.Fs` the caller provides. It reads no environment,
+/// starts no process and never reaches `std.os.Libc`, so it also builds for WebAssembly.
+namespace blood.drive
+
+const WEB_STD: str = "/std-store"
+const WEB_WORK: str = "/work"
+
+/// The sealed library a run checks against, opened once from its manifest.
+pub struct WebHost {
+    priv lib: QueryStd
+    priv domains: blood.query.StageDomains
+    priv triple: str
+    priv compiler_hash: str
+    priv runs: u64 = 0
+}
+
+priv fn web_domains(image: blood.Hash, triple: str) -> blood.query.StageDomains fails { HostRefusal } {
+    let identity = blood.emit.BinaryIdentity.from_hash(image, "") ?? fail HostRefusal { text: "the library manifest names no compiler" }
+    qv2_domains_for(identity, triple, false)
+}
+
+/// Read the manifest under `/std-store` and hold the library it names. `domains` is the packed
+/// `StageDomains` of the compiler that sealed the store; empty means "answer without its proofs".
+pub fn WebHost.open(triple: str, domains: [u8]) -> WebHost needs { std.sys.Fs } fails { HostRefusal } {
+    let raw = std.sys.Fs.read("$WEB_STD/$K2_MANIFEST_NAME") ?? fail HostRefusal { text: "the library manifest is missing" }
+    let m = blood.store_v2.open_envelope<K2StdManifest>(K2_MANIFEST_DOMAIN, raw) ?? fail HostRefusal { text: "the library manifest does not authenticate" }
+    if !k2_manifest_ok(m, m.image) { fail HostRefusal { text: "the library manifest does not match this compiler" } }
+    let held = if domains.len() == 0 { web_domains(m.image, triple)? }
+        else { blood_core.unpacked<blood.query.StageDomains>(domains) ?? fail HostRefusal { text: "invalid stage domains" } }
+    WebHost {
+        lib: QueryStd {
+            dir: WEB_STD, packages: m.packages, image: m.image, key: m.row_key, paths: m.paths,
+            k2: true, rows: m.rows, rows_digest: m.rows_digest, pack_digest: m.pack_digest,
+            catalog: m.catalog, sources: m.sources, frozen: true
+        }
+        domains: held, triple: triple.clone(), compiler_hash: m.image.hex()
+    }
+}
+
+priv fn web_request(web: WebHost, work: str) -> blood.query.QueryRequest {
+    let params = Map.new<blood_core.InputKey, Vec<u8>>()
+    params.insert(blood.query.close_target_key(), blood_core.packed(blood.query.CloseTarget { triple: web.triple.clone(), dev_image: false }))
+    blood.query.QueryRequest {
+        cache_dir: "$work/k2-cache", parameters: params, mode: .Incremental, domains: web.domains,
+        ban: blood.query.BanFence { space: web.domains.check.space, state: blood.query.BanState.Clean, epoch: K2_BAN_EPOCH }
+        scope: .Workspace([]), copy_answers: false, workers: 1
+    }
+}
+
+priv fn web_rejected(why: str) -> K2Receipt {
+    k2_reduce(K2Receipt { refusals: [K2Notice { name: "request", why: why.clone() }] })
+}
+
+/// Check `files` (a path and its text each) as package `name` and run every test in it on the VM,
+/// answering the receipt `blood --json test --engine vm` prints. As there, a definition no test
+/// reaches is not checked.
+pub fn WebHost.test(mut web: WebHost, name: str, files: Vec<(str, str)>, limit_ms: u64) -> str needs { std.sys.Fs, std.sys.Process } {
+    let work = web.enter()
+    let receipt = try { web_receipt(web, web_prepare(web, name, files, work)?, limit_ms)? } catch {
+        WebRefusal { text, .. } => web_rejected(text)
+        HostRefusal { text, .. } => web_rejected(text)
+    }
+    web.leave(work)
+    expect_sanitize_receipt(mut receipt)
+    k2_render(receipt, .Json).text
+}
+
+/// Check every definition in `files` as `blood check` does and, when all of them pass, run the
+/// tests from the same answers. The reply is `{"ok", "diagnostics", "receipt"}`.
+pub fn WebHost.judge(mut web: WebHost, name: str, files: Vec<(str, str)>, limit_ms: u64) -> str needs { std.sys.Fs, std.sys.Process } {
+    let work = web.enter()
+    let out = try { web_judge(web, web_prepare(web, name, files, work)?, limit_ms)? } catch {
+        WebRefusal { each, .. } => web_verdict(each, .None)
+        HostRefusal { text, .. } => web_verdict([text], .None)
+    }
+    web.leave(work)
+    out
+}
+
+priv fn WebHost.enter(mut web: WebHost) -> str {
+    web.runs += 1
+    "$WEB_WORK/${web.runs}"
+}
+
+priv fn WebHost.leave(web: WebHost, work: str) needs { std.sys.Fs } {
+    let _ = web
+    std.sys.Fs.remove_tree(work) ?? ()
+}
+
+@derive(std.Json)
+priv struct WebVerdict { ok: bool, diagnostics: Vec<str> }
+
+/// `receipt` is JSON already, so it goes in as the object's last member rather than as a string.
+priv fn web_verdict(diagnostics: Vec<str>, receipt: Option<str>) -> str {
+    let head = blood.diag.Rendered.json(WebVerdict { ok: diagnostics.len() == 0, diagnostics: diagnostics.clone() }, 0).text
+    let body = head.trim()
+    "${body[0..body.len() - 1]},\"receipt\":${(receipt ?? "null").trim()}}"
+}
+
+/// A load refusal, whole and fault by fault.
+priv struct WebRefusal { text: str, each: Vec<str> }
+
+/// One package imported over the library and ready to ask questions of.
+priv struct WebPrepared {
+    owner: blood.store_v2.Session
+    q: blood.query.QueryRequest
+    decls: Vec<V2Decl>
+    sites: ImportSites
+}
+
+priv fn web_prepare(web: WebHost, name: str, files: Vec<(str, str)>, work: str) -> WebPrepared needs { std.sys.Fs, std.sys.Process } fails { HostRefusal, WebRefusal } {
+    let lib = web.lib.clone()
+    std.sys.Fs.make_dir_all("$work/k2-cache") ?? fail HostRefusal { text: "cannot create the work directory" }
+    let owner = match qv2_open_writer("$work/k2", blood.query.K2_WRITER, "main") {
+        .Ok(value) => value
+        .Err(why) => fail HostRefusal { text: why }
+    }
+    let local = blood.PkgMeta { id: blood.PackageId.of_root(""), trust: .User, allow_ffi: false, is_root: true, root: "", entry: "", name: name.clone() }
+    let names = Map.new<blood.PackageId, str>()
+    let pkgs = lib.packages.clone()
+    for pkg in lib.packages { names.insert(pkg.id, pkg.root.clone()) }
+    names.insert(local.id, name.clone())
+    pkgs.push(local)
+    let ops: Vec<blood.ingest.DeltaOp> = []
+    for (path, text) in files {
+        let batch = if path.ends_with("_tests.blood") || path == "tests.blood" { "tests" } else { name }
+        ops.push(.Upsert { unit: blood.ingest.SourceUnit { path: path.clone(), batch: batch.clone(), text: text.clone() } })
+    }
+    let delta = blood.ingest.IngestDelta { pkgs: pkgs.clone(), ops }
+    let q = web_request(web, work)
+    q.upstream = .Some(lib.key)
+    qv2_pkg_parameters(names, delta.pkgs, lib.packages, mut q)
+
+    // The sealed library, its name table, and this package's declarations over them.
+    let bundle = std_bundle(lib.dir, lib.key)
+    let (overlay, table) = open_genesis(bundle, lib.key, false, blood.drive_core.mem_files()) ?? fail HostRefusal { text: "the library does not verify" }
+    let sites = ImportSites {}
+    let decls: Vec<V2Decl> = []
+    let index = blood.query.MethodIndex { library: move table.methods }
+    let edits = try { import_query_batch(mut owner, lib, delta, .WhenClean, [], 1, names, mut decls, mut sites, mut index, .Some(move table.names))? } catch {
+        fault => fail WebRefusal { text: qv2_import_text(fault, delta, .Compact, blood.diag.ErrorLimit.Default, false), each: web_import_messages(fault, delta) }
+    }
+    overlay.prefetch = blood.query.referenced_std(edits)
+    let prefix = move overlay.prefix
+    overlay.prefix = .None
+    let runtime = move table.summary.runtime
+    sites.library = move overlay
+    let _ = try { blood.query.ingest_mounted(mut owner, move edits, move prefix)? } catch {
+        f => fail HostRefusal { text: qv2_query_fault_text(f) }
+    }
+    q.parameters.insert(blood.query.close_target_key(), blood_core.packed(blood.query.CloseTarget { triple: web.triple.clone(), dev_image: false, runtime }))
+
+    q.index = .BranchGreen
+    WebPrepared { owner, q, decls, sites }
+}
+
+/// The importer's refusal as `blood --json check` lists it: one sorted message a fault.
+priv fn web_import_messages(fault: ImportFault, delta: blood.ingest.IngestDelta) -> Vec<str> {
+    let .Rejected(faults) = fault else { return [qv2_import_text(fault, delta, .Compact, blood.diag.ErrorLimit.Default, false)] }
+    let out = [
+        blood.diag.render_fault_with_context(blood.drive_core.Fault.rejected(blood.drive_core.Stage.Load, lf.path, lf.diags), load_context(delta, lf.path), .Compact)
+        for lf in faults
+    ]
+    out.sort()
+    out
+}
+
+priv fn web_blank(web: WebHost, owner: blood.store_v2.Session, picks: Vec<WebPick>) -> K2Receipt {
+    K2Receipt {
+        head: qv2_hex(owner.owner().head.root), generation: owner.owner().generation.value
+        evaluated: qv2_hex(owner.view().fence().head.root), target: web.triple.clone(), compiler_hash: web.compiler_hash.clone(), requested_engine: .Vm
+        choices: [K2Choice { name: p.name.clone(), id: "${p.id.hi}:${p.id.lo}", depth: 0, reason: .Direct } for p in picks]
+    }
+}
+
+/// Run `picks` from a clean session that already answered their `.Test` products.
+priv fn web_execute(web: WebHost, mut cs: blood.query.QuerySession, picks: Vec<WebPick>, first: u64, end: u64, limit_ms: u64, mut r: K2Receipt) needs { std.sys.Fs } {
+    let policy = blood.runner.TestPolicy { engine: .Vm }
+    for k in first..end {
+        let seen = try { web_case(web, mut cs, picks[k], policy, limit_ms, mut r.choices[k])? } catch {
+            HostRefusal { text, .. } => { r.choices[k].refusal = .Some(text); continue }
+        }
+        r.choices[k].observation = .Some(seen)
+    }
+}
+
+priv fn web_judge(web: WebHost, move p: WebPrepared, limit_ms: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { HostRefusal } {
+    let WebPrepared { owner, q, decls, sites } = move p
+    let picks = web_picks(mut owner, decls)?
+    let fence = owner.view().fence()
+    let products: Vec<blood_core.Product> = [blood.query.member_product(pick.id, .Test) for pick in picks]
+    for d in decls { products.push(blood.query.member_product(qv2_id(mut owner, d.name)?, .Access)) }
+    q.scope = .Roots(products)
+    let cs = try { k2_check_group(owner, fence, q)? } catch { f => fail HostRefusal { text: qv2_query_fault_text(f) } }
+    defer cs.close()
+    if !cs.is_clean() {
+        let contexts = query_issue_contexts(mut cs, sites)
+        return web_verdict(qv2_messages(cs.result.issues.view_of(), contexts) ?? ["invalid diagnostic"], .None)
+    }
+    let r = web_blank(web, owner, picks)
+    web_execute(web, mut cs, picks, 0, picks.len(), limit_ms, mut r)
+    r = k2_reduce(move r)
+    expect_sanitize_receipt(mut r)
+    web_verdict([], .Some(k2_render(r, .Json).text))
+}
+
+/// As `blood test` does it: check the tests' closures together, and split a refused group until
+/// each refusal belongs to one test.
+priv fn web_receipt(web: WebHost, move p: WebPrepared, limit_ms: u64) -> K2Receipt needs { std.sys.Fs, std.sys.Process } fails { HostRefusal } {
+    let WebPrepared { owner, q, decls, sites } = move p
+    let picks = web_picks(mut owner, decls)?
+    let fence = owner.view().fence()
+    let r = web_blank(web, owner, picks)
+    let pending: Vec<(u64, u64)> = [(0, picks.len())]
+    while pending.len() > 0 {
+        let (first, end) = pending.pop() ?? break
+        if first == end { continue }
+        q.scope = .Roots([blood.query.member_product(picks[k].id, .Test) for k in first..end])
+        let cs = try { k2_check_group(owner, fence, q)? } catch {
+            f => {
+                let why = qv2_query_fault_text(f)
+                for k in first..end { r.choices[k].refusal = .Some(why.clone()) }
+                continue
+            }
+        }
+        defer cs.close()
+        if cs.is_clean() { web_execute(web, mut cs, picks, first, end, limit_ms, mut r) }
+        else if end == first + 1 { r.choices[first].refusal = .Some(k2_issues(mut cs, sites)) }
+        else {
+            let half = first + (end - first) / 2
+            pending.push((half, end))
+            pending.push((first, half))
+        }
+    }
+    k2_reduce(move r)
+}
+
+priv struct WebPick { id: blood_core.DefId, name: str, meta: Option<blood.TestMeta> }
+
+priv fn web_picks(mut owner: blood.store_v2.Session, decls: Vec<V2Decl>) -> Vec<WebPick> needs { std.sys.Fs } fails { HostRefusal } {
+    let out: Vec<WebPick> = []
+    for d in decls {
+        if !d.is_test { continue }
+        let id = qv2_id(mut owner, d.name)?
+        let full = blood.declared_join(d.name.ns, d.name.label)
+        out.push(WebPick { id, name: full, meta: k2_test_meta(mut owner, id, d.name)? })
+    }
+    out.sort_by(|a: WebPick, b: WebPick| -> Ordering { a.name.cmp(b.name) })
+    out
+}
+
+priv fn web_case(web: WebHost, mut cs: blood.query.QuerySession, pick: WebPick, policy: blood.runner.TestPolicy, limit_ms: u64, mut c: K2Choice) -> blood.runner.TestObservation needs { std.sys.Fs } fails { HostRefusal } {
+    let product = blood.query.member_product(pick.id, .Test)
+    let link = try { cs.selected_link(product)? } catch { f => fail HostRefusal { text: qv2_query_fault_text(f) } }
+    let limit = if pick.meta is .Some(m) && m.timeout_ms is .Some(ms) { blood.runner.TimeoutPolicy.Budget { ms } } else { blood.runner.TimeoutPolicy.Default { ms: limit_ms } }
+    let prop: Option<blood.PropMeta> = if pick.meta is .Some(m) { m.prop } else { .None }
+    let t = try { blood.runner.resolve_selected_test(pick.name, pick.id, web.triple, link, policy, limit, prop)? } catch {
+        blood.runner.TestUnavailable { why } => fail HostRefusal { text: why }
+    }
+    k2_fill_choice(mut c, t)
+    let closed = try { cs.closed(product)? } catch { f => fail HostRefusal { text: qv2_query_fault_text(f) } }
+    blood.runner.observe_selected_vm(closed, t, policy)
+}

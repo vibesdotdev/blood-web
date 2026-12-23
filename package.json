@@ -1,0 +1,54 @@
+{
+	"name": "blood-web",
+	"version": "0.1.0",
+	"description": "Blood's own compiler in the browser: check Blood code and run its tests, without a server",
+	"keywords": [
+		"blood",
+		"blood-lang",
+		"compiler",
+		"webassembly",
+		"playground"
+	],
+	"license": "MIT",
+	"author": "blood-web contributors",
+	"homepage": "https://github.com/vibesdotdev/blood-web#readme",
+	"bugs": "https://github.com/vibesdotdev/blood-web/issues",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/vibesdotdev/blood-web.git"
+	},
+	"type": "module",
+	"exports": {
+		".": {
+			"types": "./src/index.d.ts",
+			"default": "./src/index.js"
+		},
+		"./node": {
+			"types": "./src/node.d.ts",
+			"default": "./src/node.js"
+		},
+		"./package.json": "./package.json"
+	},
+	"files": [
+		"src",
+		"dist"
+	],
+	"engines": {
+		"node": ">=22"
+	},
+	"blood": {
+		"version": "0.0.19",
+		"commit": "2d107f137191b2c89b36998034017627a48fbf34"
+	},
+	"scripts": {
+		"build": "tools/build.sh",
+		"test": "node --test \"test/*.test.js\"",
+		"types": "tsc --noEmit --strict --skipLibCheck false src/index.d.ts src/node.d.ts src/types.d.ts"
+	},
+	"devDependencies": {
+		"fzstd": "0.1.1",
+		"playwright": "1.63.0",
+		"typescript": "7.1.2",
+		"vite": "8.4.5"
+	}
+}

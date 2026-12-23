@@ -1,0 +1,43 @@
+--- a/compiler/package.blood
++++ b/compiler/package.blood
+@@ -115,6 +115,7 @@
+         Batch { name: "diag-render", include: ["compiler/diag/*.blood"], exclude: ["compiler/*_tests.blood"] }
+         Batch { name: "lsp", include: ["compiler/lsp/*.blood"], exclude: ["compiler/*_tests.blood"] }
+         Batch { name: "drive", include: ["compiler/drive/*.blood"], exclude: ["compiler/drive/labels/*.blood", "compiler/*_tests.blood"] }
++        Batch { name: "web", include: ["compiler/web/*.blood"] }
+         Batch { name: "rewrite-tests", marks: [.Test, .Leaf], include: ["compiler/rewrite/*_tests.blood"] }
+         Batch { name: "find-tests", marks: [.Test, .Leaf], include: ["compiler/find/*_tests.blood"] }
+         Batch { name: "resolve-group-tests", marks: [.Test, .Leaf], include: ["compiler/resolve/resolve_fixture_tests.blood"] }
+--- a/std/rt/sync.blood
++++ b/std/rt/sync.blood
+@@ -2579,6 +2579,8 @@
+ /// it is there now; on failure the caller still owns `wh`.
+ @overflow(wrap)
+ priv fn pool_exit_push_self(page: u64, wh: u64) -> bool {
++    // WebAssembly starts no pool thread, so none exits.
++    if std.os.target_os() > 2 { return false }
+     if std.os.target_os() != 2 {
+         let h: u64 = provide { ThreadSys } { ThreadSys.self_id() };
+         return pool_retired_push_or_make_room(page, h)
+--- a/std/rt/sys.blood
++++ b/std/rt/sys.blood
+@@ -85,12 +85,18 @@
+ /// What `mmap` answers when the host refuses: every address bit set, C's `(void *) -1`.
+ pub const std.rt.MAP_FAILED: u64 = 0xFFFFFFFFFFFFFFFF;
+ 
++/// The page's clock: WebAssembly has none of its own, so the host answers this one import.
++@target(os: "wasm")
++priv shareable extern service WasmHostClock {
++    fn clock_ns(clock: i32) -> i64 = "blood_clock_ns";
++}
++
+ /// `clock`'s reading in nanoseconds, or 0 when the host refuses: the reading the Rust emitter
+ /// wrote inline, now one body for both targets.
+ @overflow(trap)
+ priv fn rt_clock_ns(clock: i32) -> i64 {
+     if std.os.target_os() == 2u8 { return 0i64 }
+-    if std.os.target_os() == 3u8 { return 0i64 }
++    if std.os.target_os() == 3u8 { return provide { WasmHostClock } { WasmHostClock.clock_ns(clock) } }
+     provide { std.rt.RtSys } {
+         let ts: std.os.Timespec = std.os.Timespec { sec: 0, nsec: 0 }
+         let rc: i32 = std.rt.RtSys.clock_gettime(clock, mut ts)
