@@ -1,15 +1,45 @@
-# Publishes to npm when a release is made. npm trusts this workflow by name, so there is no key to keep.
+# Publishes to npm when `main` has a version that npm doesn't, and then makes the release on GitHub.
+# So raising the version in package.json and merging it is all there is to do. npm trusts this
+# workflow by its file name, so there is no key to keep.
 name: publish
 
 on:
-  release:
-    types: [published]
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
 jobs:
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      new: ${{ steps.look.outputs.new }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - id: look
+        run: |
+          name=$(jq -r .name package.json)
+          version=$(jq -r .version package.json)
+          answer=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/$name/$version")
+          echo "$name $version: npm answers $answer"
+          case $answer in
+            200) ;;
+            404) echo "new=$version" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
+
   npm:
+    needs: version
+    if: needs.version.outputs.new
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -20,12 +50,21 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 26, registry-url: "https://registry.npmjs.org" }
-      - name: The release and the package name the same version
-        env: { TAG: "${{ github.event.release.tag_name }}" }
-        run: test "$TAG" = "v$(node -p 'require("./package.json").version')"
       - run: npm ci --ignore-scripts
       - run: npx playwright install --with-deps chromium
       - run: tools/setup.sh
       - run: npm run build
       - run: npm test
       - run: npm publish --access public
+
+  release:
+    needs: [version, npm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.new }}
+        run: gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes

@@ -100,6 +100,8 @@ The build needs Clang 21 or newer and a `wasm-ld` at least as new. The tests nee
 
 To move to a new version of Blood, change `blood` in `package.json` and run the build. If Blood's compiler has changed inside, `check.blood` or the patch has to follow, and the build or the tests will say so.
 
+To publish, raise `version` in `package.json` and merge it. The `publish` workflow puts a version that npm doesn't have on npm, and then makes the release on GitHub.
+
 ## License
 
 MIT. Blood is MIT too, © Anomaly. Its license and those of the code it includes are in `dist/LICENSES.txt`.
