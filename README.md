@@ -41,7 +41,7 @@ If the compiler refuses the code, `ok` is `false` and `diagnostics` has its mess
 
 - **It doesn't compile to WebAssembly or to a program.** `blood build` leaves that to Clang, which isn't part of this package. The tests run in Blood's interpreter, the one behind `blood test --engine vm`.
 - **The code can't use files, processes, threads or the network.** A page has none of those to give.
-- **It is big.** The first visit fetches 18 MB: the compiler and Blood's standard library. The browser keeps them, so later visits don't fetch them again. Nothing is fetched before the first `load` or `check`.
+- **It is big.** The first visit fetches 17 MB: the compiler and Blood's standard library. The browser keeps them, so later visits don't fetch them again. Nothing is fetched before the first `load` or `check`.
 - **It isn't instant.** A check of a small file takes one to two seconds. It runs in a worker, so the page stays smooth.
 
 ## Reference
@@ -80,7 +80,7 @@ The page needs `script-src 'wasm-unsafe-eval'`, and has to allow workers and req
 
 ## Versions
 
-Each version contains one version of Blood, named under `blood` in `package.json`. This one has Blood 0.0.22.
+Each version contains one version of Blood, named under `blood` in `package.json`. This one has Blood 0.0.23.
 
 ## Working on it
 
