@@ -17,7 +17,7 @@ pub struct WebHost {
 
 priv fn web_domains(image: blood.Hash, triple: str) -> blood.query.StageDomains fails { HostRefusal } {
     let identity = blood.emit.BinaryIdentity.from_hash(image, "") ?? fail HostRefusal { text: "the library manifest names no compiler" }
-    qv2_domains_for(identity, triple, false)
+    qv2_domains(identity, triple)
 }
 
 /// Read the manifest under `/std-store` and hold the library it names. `domains` is the packed

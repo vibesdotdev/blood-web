@@ -1,6 +1,6 @@
 {
 	"name": "blood-web",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"description": "Blood's own compiler in the browser: check Blood code and run its tests, without a server",
 	"keywords": [
 		"blood",
@@ -37,8 +37,8 @@
 		"node": ">=22"
 	},
 	"blood": {
-		"version": "0.0.22",
-		"commit": "0d07ddcf89721ce27cff19f8a346029fc0f28937"
+		"version": "0.0.23",
+		"commit": "f3fc22cb0beab5bef698feaf274a7d472deb61af"
 	},
 	"scripts": {
 		"build": "tools/build.sh",
