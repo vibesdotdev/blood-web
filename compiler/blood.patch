@@ -1,15 +1,3 @@
-diff --git a/compiler/package.blood b/compiler/package.blood
-index 2761b3e8..7cadf5c6 100644
---- a/compiler/package.blood
-+++ b/compiler/package.blood
-@@ -115,6 +115,7 @@ Package {
-         Batch { name: "diag-render", include: ["compiler/diag/*.blood"], exclude: ["compiler/*_tests.blood"] }
-         Batch { name: "lsp", include: ["compiler/lsp/*.blood"], exclude: ["compiler/*_tests.blood"] }
-         Batch { name: "drive", include: ["compiler/drive/*.blood"], exclude: ["compiler/drive/labels/*.blood", "compiler/*_tests.blood"] }
-+        Batch { name: "web", include: ["compiler/web/*.blood"] }
-         Batch { name: "rewrite-tests", marks: [.Test, .Leaf], include: ["compiler/rewrite/*_tests.blood"] }
-         Batch { name: "find-tests", marks: [.Test, .Leaf], include: ["compiler/find/*_tests.blood"] }
-         Batch { name: "resolve-group-tests", marks: [.Test, .Leaf], include: ["compiler/resolve/resolve_fixture_tests.blood"] }
 diff --git a/std/rt/sys.blood b/std/rt/sys.blood
 index cb43a1f4..e8ed7544 100644
 --- a/std/rt/sys.blood

@@ -15,7 +15,7 @@ const [key] = readdirSync(`${store}/k2-std`);
 const params = { [constants.ZSTD_c_compressionLevel]: 22, [constants.ZSTD_c_windowLog]: 25 };
 
 mkdirSync(dist, { recursive: true });
-const paths = ['sysroot.k2', ...['genesis.k2', 'backing.pack', 'std.names'].map((name) => `k2-std/${key}/${name}`)];
+const paths = ['sysroot.k2', ...['genesis.k2', 'backing.pack', 'std.names', 'std.catalog'].map((name) => `k2-std/${key}/${name}`)];
 const files = await Promise.all([['', compiler], ...paths.map((path) => [path, `${store}/${path}`])].map(async ([path, from]) => {
 	const name = `${path ? path.split('/').at(-1) : 'compiler.wasm'}.zst`;
 	const packed = await promisify(zstdCompress)(readFileSync(from), { params });
