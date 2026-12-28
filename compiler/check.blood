@@ -134,7 +134,8 @@ priv fn web_prepare(web: WebHost, name: str, files: Vec<(str, str)>, work: str) 
 
     // The sealed library, its name table, and this package's declarations over them.
     let bundle = std_bundle(lib.dir, lib.key)
-    let (overlay, table) = open_genesis(bundle, lib.key, false, blood.drive_core.mem_files()) ?? fail HostRefusal { text: "the library does not verify" }
+    // `Lazy`, as the released compiler does it: each part is verified when a check first reads it.
+    let (overlay, table) = open_genesis_with(bundle, lib.key, false, blood.drive_core.mem_files(), .None, .Lazy) ?? fail HostRefusal { text: "the library does not verify" }
     let sites = ImportSites {}
     let decls: Vec<V2Decl> = []
     let index = blood.query.MethodIndex { library: move table.methods }
